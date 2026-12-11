@@ -81,7 +81,7 @@ function writeZip(entries, zipFile) {
 
     const cd = Buffer.alloc(46);
     cd.writeUInt32LE(0x02014b50, 0);
-    cd.writeUInt16LE(20, 4);             // version made by
+    cd.writeUInt16LE(entry.mode ? (3 << 8) | 20 : 20, 4); // version made by (Unix when mode set)
     cd.writeUInt16LE(20, 6);             // version needed
     cd.writeUInt16LE(0x0800, 8);
     cd.writeUInt16LE(method, 10);
@@ -91,7 +91,7 @@ function writeZip(entries, zipFile) {
     cd.writeUInt32LE(body.length, 20);
     cd.writeUInt32LE(raw.length, 24);
     cd.writeUInt16LE(nameBuf.length, 28);
-    cd.writeUInt32LE(0, 38);             // external file attributes
+    cd.writeUInt32LE(entry.mode ? (entry.mode << 16) >>> 0 : 0, 38); // external file attributes
     cd.writeUInt32LE(offset, 42);        // relative offset of local header
     central.push(Buffer.concat([cd, nameBuf]));
 
@@ -344,17 +344,89 @@ async function main() {
 
   writeZip(entries, zipFile);
   const zipHash = sha256(fs.readFileSync(zipFile));
-  fs.writeFileSync(path.join(OUT, 'SHA256SUMS'), `${zipHash}  ${path.basename(zipFile)}\n`, 'utf8');
+
+  // 4. Build macOS / POSIX archive reusing the verified single-file bundle.
+  const macStageName = `wb-cursor-bridge-v${version}-macos`;
+  const macStage = path.join(OUT, macStageName);
+  for (const item of fs.readdirSync(OUT, { withFileTypes: true })) {
+    if (
+      item.isDirectory() &&
+      item.name.startsWith('wb-cursor-bridge-') &&
+      item.name.endsWith('-macos')
+    ) {
+      fs.rmSync(path.join(OUT, item.name), { recursive: true, force: true });
+    }
+    if (
+      item.isFile() &&
+      item.name.startsWith('wb-cursor-bridge-') &&
+      item.name.endsWith('-macos.zip')
+    ) {
+      fs.rmSync(path.join(OUT, item.name), { force: true });
+    }
+  }
+  fs.mkdirSync(path.join(macStage, 'lib'), { recursive: true });
+  fs.copyFileSync(path.join(STAGE, 'lib', 'index.mjs'), path.join(macStage, 'lib', 'index.mjs'));
+  for (const [srcRel, destRel, exec] of [
+    ['scripts/install.sh', 'install.sh', true],
+    ['scripts/uninstall.sh', 'uninstall.sh', true],
+    ['README.md', 'README.md', false],
+    ['CHANGELOG.md', 'CHANGELOG.md', false],
+    ['LICENSE', 'LICENSE', false],
+  ]) {
+    const src = path.join(ROOT, srcRel);
+    if (fs.existsSync(src)) {
+      const dest = path.join(macStage, destRel);
+      fs.copyFileSync(src, dest);
+      if (exec && process.platform !== 'win32') fs.chmodSync(dest, 0o755);
+    }
+  }
+  fs.writeFileSync(path.join(macStage, 'VERSION'), `${version}\n${stampIso}\n`, 'utf8');
+
+  const macEntries = [];
+  const walkMac = (dir, prefix) => {
+    for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+      const abs = path.join(dir, item.name);
+      const rel = prefix ? `${prefix}/${item.name}` : item.name;
+      if (item.isDirectory()) walkMac(abs, rel);
+      else {
+        macEntries.push({
+          name: `${macStageName}/${rel}`,
+          data: fs.readFileSync(abs),
+          mode: rel.endsWith('.sh') ? 0o100755 : 0o100644,
+        });
+      }
+    }
+  };
+  walkMac(macStage, '');
+
+  const macManifest = macEntries
+    .map((e) => `${sha256(e.data)}  ${e.name.split('/').slice(1).join('/')}`)
+    .sort()
+    .join('\n');
+  const macManifestBuf = Buffer.from(macManifest + '\n', 'utf8');
+  macEntries.push({ name: `${macStageName}/SHA256SUMS`, data: macManifestBuf, mode: 0o100644 });
+  fs.writeFileSync(path.join(macStage, 'SHA256SUMS'), macManifestBuf, 'utf8');
+
+  const macZipFile = path.join(OUT, `${macStageName}.zip`);
+  writeZip(macEntries, macZipFile);
+  const macZipHash = sha256(fs.readFileSync(macZipFile));
+
+  fs.writeFileSync(
+    path.join(OUT, 'SHA256SUMS'),
+    `${zipHash}  ${path.basename(zipFile)}\n${macZipHash}  ${path.basename(macZipFile)}\n`,
+    'utf8',
+  );
 
   const zipSize = fs.statSync(zipFile).size;
+  const macZipSize = fs.statSync(macZipFile).size;
   const report = [
     `wb-cursor-bridge ${version}`,
     `  bundle      : ${(bundleBytes / 1024).toFixed(0)} KB (single file, zero runtime deps)`,
-    `  payload     : ${entries.length} files`,
-    `  archive     : ${zipFile} (${(zipSize / 1024).toFixed(0)} KB)`,
-    `  sha256      : ${zipHash}`,
+    `  win-x64     : ${zipFile} (${(zipSize / 1024).toFixed(0)} KB, ${entries.length} files, sha256=${zipHash})`,
+    `  macos       : ${macZipFile} (${(macZipSize / 1024).toFixed(0)} KB, ${macEntries.length} files, sha256=${macZipHash})`,
     '',
-    'Next: extract the zip on the target Windows machine and double-click install.cmd.',
+    'Next: Windows -> extract win-x64 zip and double-click install.cmd.',
+    '      macOS   -> extract macos zip and run ./install.sh.',
     '',
   ].join('\n');
   fs.writeFileSync(path.join(OUT, 'BUILD-REPORT.txt'), report, 'utf8');

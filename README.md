@@ -65,6 +65,32 @@ powershell -ExecutionPolicy Bypass -File uninstall.ps1          # 保留日志�
 powershell -ExecutionPolicy Bypass -File uninstall.ps1 -Purge   # 一并清除状态
 ```
 
+---
+
+## 一键安装（macOS）
+
+1. 解压 `wb-cursor-bridge-v<version>-macos.zip`（或直接克隆本仓库）
+2. 在终端运行：
+
+```bash
+./install.sh
+```
+
+默认会自动创建隔离工作区 `~/wb-cursor-bridge-workspace`、自动探测 `node` 与 `cursor-agent` 绝对路径、备份并注册到 `~/.workbuddy/mcp.json`（默认注入 `CURSOR_BRIDGE_EXTRA_ARGS=--trust` 避免工作区信任弹窗），并执行一次自检。
+
+指定自己的仓库目录（多个目录用冒号 `:` 分隔）：
+
+```bash
+./install.sh --workspace-roots "/path/to/repo1:/path/to/repo2"
+```
+
+卸载：
+
+```bash
+~/.local/share/wb-cursor-bridge/uninstall.sh          # 保留日志与审计
+~/.local/share/wb-cursor-bridge/uninstall.sh --purge  # 一并清除状态
+```
+
 > **为什么 MCP 入口指向 `node.exe` 而不是 `launcher.cmd`**：MCP 客户端用 `child_process.spawn`
 > 启动 server，而 Node 在不经过 shell 时拒绝执行 `.cmd/.bat`。`launcher.cmd` 保留给人工排障。
 
